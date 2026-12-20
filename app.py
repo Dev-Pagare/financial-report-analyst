@@ -15,6 +15,30 @@ from src.ratios import compute_cagr_summary, compute_ratios
 
 st.set_page_config(page_title="Financial Report Analyst", layout="wide")
 
+
+def _get_gemini_api_key() -> str:
+    """Read GEMINI_API_KEY from st.secrets if present, else os.environ."""
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            return str(st.secrets["GEMINI_API_KEY"]).strip()
+    except Exception:
+        pass
+    return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+@st.cache_data(show_spinner=False)
+def _cached_pdf_page_count(path_or_bytes: str | bytes) -> int:
+    import io
+    source = io.BytesIO(path_or_bytes) if isinstance(path_or_bytes, bytes) else path_or_bytes
+    return get_pdf_page_count(source)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_extract_pdf_page(path_or_bytes: str | bytes, page_num: int):
+    import io
+    source = io.BytesIO(path_or_bytes) if isinstance(path_or_bytes, bytes) else path_or_bytes
+    return extract_pdf_page(source, page_num)
+
 with st.sidebar:
     st.header("Data Input")
     company_name = st.text_input("Company name", value="Infosys Limited").strip() or "Company"
@@ -69,7 +93,7 @@ with tab_overview:
     edited_df = st.data_editor(
         st.session_state.fin_df,
         num_rows="dynamic",
-        use_container_width=True,
+        width="stretch",
         key="fin_editor",
     )
 
@@ -162,7 +186,7 @@ with tab_overview:
             "fcf_conversion_%": lambda v: f"{v:.1f}%" if pd.notna(v) else "-",
         }
         active_fmt = {k: v for k, v in fmt_map.items() if k in fin_ratios.columns}
-        st.dataframe(fin_ratios.style.format(active_fmt), use_container_width=True)
+        st.dataframe(fin_ratios.style.format(active_fmt), width="stretch")
 
         st.download_button(
             "Download ratios CSV",
@@ -175,10 +199,10 @@ with tab_overview:
         fig_rev, fig_margin, fig_dte = build_plotly_charts(fin_ratios, company_name=company_name)
         col_a, col_b = st.columns(2)
         with col_a:
-            st.plotly_chart(fig_rev, use_container_width=True)
+            st.plotly_chart(fig_rev, width="stretch")
         with col_b:
-            st.plotly_chart(fig_margin, use_container_width=True)
-        st.plotly_chart(fig_dte, use_container_width=True)
+            st.plotly_chart(fig_margin, width="stretch")
+        st.plotly_chart(fig_dte, width="stretch")
 
 with tab_dupont:
     st.subheader("DuPont ROE breakdown")
@@ -186,19 +210,19 @@ with tab_dupont:
         st.info("Add data in the Overview tab first.")
     else:
         st.write("`ROE (%) = Net Margin (%) x Asset Turnover (x) x Equity Multiplier (x)`")
-        st.plotly_chart(build_dupont_figure(fin_ratios, company_name=company_name), use_container_width=True)
+        st.plotly_chart(build_dupont_figure(fin_ratios, company_name=company_name), width="stretch")
 
         dupont_cols = ["year", "net_margin_%", "asset_turnover", "equity_multiplier", "roe_%", "roe_avg_%"]
         dupont_tbl = fin_ratios[[c for c in dupont_cols if c in fin_ratios.columns]].copy()
         st.dataframe(
             dupont_tbl.style.format({k: v for k, v in fmt_map.items() if k in dupont_tbl.columns}),
-            use_container_width=True,
+            width="stretch",
         )
 
         st.subheader("Cash flow & liquidity (Ind AS)")
         fig_cf = build_cashflow_liquidity_figure(fin_ratios, company_name=company_name)
         if fig_cf is not None:
-            st.plotly_chart(fig_cf, use_container_width=True)
+            st.plotly_chart(fig_cf, width="stretch")
             cf_cols = [
                 c
                 for c in [
@@ -217,7 +241,7 @@ with tab_dupont:
                 fin_ratios[cf_cols].style.format(
                     {k: v for k, v in fmt_map.items() if k in cf_cols}
                 ),
-                use_container_width=True,
+                width="stretch",
             )
             st.caption(
                 "FY 2024 cells are blank here because the FY 2025-26 report only prints two-year "
@@ -230,11 +254,11 @@ with tab_dupont:
             )
 
 with tab_pdf:
-    pdf_source = uploaded_pdf if uploaded_pdf is not None else "data/report.pdf"
+    pdf_source = uploaded_pdf.getvalue() if uploaded_pdf is not None else "data/report.pdf"
     pdf_label = uploaded_pdf.name if uploaded_pdf is not None else "data/report.pdf"
     st.subheader(f"PDF page check: {pdf_label}")
     try:
-        total_pages = get_pdf_page_count(pdf_source)
+        total_pages = _cached_pdf_page_count(pdf_source)
         default_page = 284 if (uploaded_pdf is None and total_pages > 284) else 0
         page_num = st.number_input(
             "0-indexed page (284: Balance Sheet, 286: P&L, 293: Cash Flows)",
@@ -243,7 +267,7 @@ with tab_pdf:
             value=default_page,
             step=1,
         )
-        text, tables = extract_pdf_page(pdf_source, int(page_num))
+        text, tables = _cached_extract_pdf_page(pdf_source, int(page_num))
         col_t, col_tbl = st.columns([2, 1])
         with col_t:
             st.text_area("Extracted text", text, height=450)
@@ -270,7 +294,7 @@ with tab_insights:
     api_key_input = st.text_input(
         "Gemini API key (optional, falls back to local summary if empty)",
         type="password",
-        value=os.getenv("GEMINI_API_KEY", ""),
+        value=_get_gemini_api_key(),
     )
     if st.button("Generate summary", type="primary"):
         with st.spinner("Working..."):
